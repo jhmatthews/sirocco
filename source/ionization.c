@@ -666,8 +666,6 @@ calc_te (PlasmaPtr xplasma, double tmin, double tmax)
 
   xxxplasma = xplasma;
 
-  xxxplasma->est.heat_tot += xxxplasma->est.heat_ch_ex;
-
   xplasma->state.t_e = tmin;
   z1 = zero_emit (tmin);
   xplasma->state.t_e = tmax;
@@ -850,8 +848,8 @@ zero_emit2 (double t, void *params)
 
 
 /* Storage used by zero_emit_coupled: the ionization mode, and the parts of the
-   heating that were tallied during the MC phase, i.e. everything except the
-   macro-atom collisional terms which are recomputed at each trial temperature */
+   heating that were calculated during the MC transport, i.e. everything except the
+   macro-atom terms and charge exchange heating, which are recomputed at each trial temperature */
 static int coupled_mode;
 static double coupled_heat_tot_mc, coupled_heat_lines_mc, coupled_heat_photo_mc;
 
@@ -874,7 +872,8 @@ static double coupled_heat_tot_mc, coupled_heat_lines_mc, coupled_heat_photo_mc;
  * re-solved at each trial temperature, so the collisional terms cancel at every
  * temperature and the root is set by the radiative heating and cooling.
  *
- * The heating tallied in the MC phase is held fixed, as in zero_emit.
+ * The heating calculated in the Monte Carlo transport is held fixed, as in zero_emit. Charge
+ * exchange heating is an exception: it is recomputed at each trial temperature and added here.
  *
  **********************************************************/
 
@@ -895,7 +894,8 @@ zero_emit_coupled (double t)
   xxxplasma->est.heat_lines = coupled_heat_lines_mc + xxxplasma->est.heat_lines_macro;
   xxxplasma->est.heat_photo = coupled_heat_photo_mc + xxxplasma->est.heat_photo_macro + xxxplasma->est.heat_qrecomb_macro;
   xxxplasma->est.heat_tot =
-    coupled_heat_tot_mc + xxxplasma->est.heat_lines_macro + xxxplasma->est.heat_photo_macro + xxxplasma->est.heat_qrecomb_macro;
+    coupled_heat_tot_mc + xxxplasma->est.heat_ch_ex + xxxplasma->est.heat_lines_macro + xxxplasma->est.heat_photo_macro +
+    xxxplasma->est.heat_qrecomb_macro;
 
   cooling (xxxplasma, t);
 
@@ -947,10 +947,12 @@ calc_te_coupled (PlasmaPtr xplasma, double tmin, double tmax, int mode)
   xxxplasma = xplasma;
   coupled_mode = mode;
 
-  xplasma->est.heat_tot += xplasma->est.heat_ch_ex;
-
+  /* heat_tot already includes heat_ch_ex (see matrix_ion_populations). It is removed from the
+     fixed part here because nebular_concentrations recomputes it at each trial temperature,
+     and zero_emit_coupled adds the current value back */
   coupled_heat_tot_mc =
-    xplasma->est.heat_tot - xplasma->est.heat_lines_macro - xplasma->est.heat_photo_macro - xplasma->est.heat_qrecomb_macro;
+    xplasma->est.heat_tot - xplasma->est.heat_ch_ex - xplasma->est.heat_lines_macro - xplasma->est.heat_photo_macro -
+    xplasma->est.heat_qrecomb_macro;
   coupled_heat_lines_mc = xplasma->est.heat_lines - xplasma->est.heat_lines_macro;
   coupled_heat_photo_mc = xplasma->est.heat_photo - xplasma->est.heat_photo_macro - xplasma->est.heat_qrecomb_macro;
 
@@ -1140,8 +1142,6 @@ calc_te_lte (PlasmaPtr xplasma, double tmin, double tmax)
   int bracketed = TRUE;
 
   xxxplasma = xplasma;
-
-  xxxplasma->est.heat_tot += xxxplasma->est.heat_ch_ex;
 
   /* Save original MC-phase heating values and ion densities.
      These are used by zero_emit_lte to scale heating when Saha
