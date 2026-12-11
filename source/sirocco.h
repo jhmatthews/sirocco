@@ -1109,6 +1109,9 @@ typedef struct plasma_derived
   /**< Individual convergence checks */
   int converge_whole, converging;
   /**< converge_whole is the sum of the individual convergence checks. */
+  int coupled_te;               /**< TRUE if one_shot used the coupled t_e solve (calc_te_coupled)
+                                 * for this cell in the current ionization cycle. Set in one_shot,
+                                 * used by convergence to decide how to damp the gain. */
 
   /* Per-ion derived quantities (dynamically allocated) */
   int *scatters;                /**<  The number of scatters in this cell for each ion. */

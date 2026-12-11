@@ -63,6 +63,10 @@ ion_abundances (PlasmaPtr xplasma, int mode)
 {
   int ireturn;
 
+  /* whether to use coupled_te mode; one_shot modifies this
+     depending on collisional rates, otherwise it's left FALSE */
+  xplasma->derived.coupled_te = FALSE;
+
   if (mode == IONMODE_ML93_FIXTE)
   {
     /* on-the-spot approximation using existing t_e.   This routine does not attempt
@@ -275,7 +279,7 @@ ion_abundances (PlasmaPtr xplasma, int mode)
  *
  **********************************************************/
 
-#define COUPLED_TE_MIN_FRAC 0.5 /* used by convergence and one_shot to decide when to use coupled_te mode */
+#define COUPLED_TE_MIN_FRAC 0.5 /* used by one_shot to decide when to use coupled_te mode */
 
 
 int
@@ -284,15 +288,10 @@ convergence (PlasmaPtr xplasma)
   int trcheck, techeck, hccheck, whole_check;
   double min_gain, gain_damp, max_gain, gain_amp, cyc_frac;
   double epsilon;
-  double heat_coll_tot;
-  int use_coupled_te = FALSE;
-  heat_coll_tot = xplasma->est.heat_lines_macro + xplasma->est.heat_qrecomb_macro;
-
-  /* Use the coupled t_e solve where macro-atom collisional heating dominates (see the notes
-     to one_shot); modes.coupled_te forces it in all cells */
-  if ((geo.rt_mode == RT_MODE_MACRO && xplasma->est.heat_tot > 0.0 &&
-       heat_coll_tot > COUPLED_TE_MIN_FRAC * xplasma->est.heat_tot) || modes.coupled_te)
-    use_coupled_te = TRUE;
+  double net_heating;           /* this will be H-C */
+  double heat_macro_coll, cool_macro_coll;      /* these are the "gross" macro-atom collisional terms */
+  double heat_rad_tot, cool_rad_tot;    /* these are the remaining heating and cooling */
+  double hc_denom;              /* this is the denominator; heat_rad_tot + cool_rad_tot + net macro_coll term */
 
   // TODO: are these values optimal?
   min_gain = 0.1;
@@ -332,10 +331,36 @@ convergence (PlasmaPtr xplasma)
     if (xplasma->derived.converge_t_e > epsilon)
       xplasma->derived.techeck = techeck = CONVERGENCE_CHECK_FAIL;
 
-    xplasma->derived.converge_hc =      // Heating and cooling rates check
-      fabs (xplasma->est.heat_tot + xplasma->derived.heat_shock - xplasma->est.cool_tot) / fabs (xplasma->est.heat_tot +
-                                                                                                 xplasma->derived.heat_shock +
-                                                                                                 xplasma->est.cool_tot);
+    /* Heating and cooling rates check. net_heating is the numerator for our metric */
+    net_heating = xplasma->est.heat_tot + xplasma->derived.heat_shock - xplasma->est.cool_tot;
+
+    if (geo.rt_mode == RT_MODE_MACRO)
+    {
+      /* In macro-atom mode, the gross collisional terms can be much larger than everything else 
+         while nearly cancelling, so the convergence check passes when we are really far from 
+         radiative equilibrium. The solution is to still calculate the net rate on the top but on 
+         the bottom we have the total radiative heating and cooling plus the net collisional term. 
+         This reduces to more or less the old check when the collisional terms are small. */
+      heat_macro_coll = xplasma->est.heat_lines_macro + xplasma->est.heat_qrecomb_macro;
+      cool_macro_coll = xplasma->derived.cool_lines_macro + xplasma->derived.cool_di_macro;
+      heat_rad_tot = xplasma->est.heat_tot + xplasma->derived.heat_shock - heat_macro_coll;
+      cool_rad_tot = xplasma->est.cool_tot - cool_macro_coll;
+      hc_denom = fabs (heat_rad_tot) + fabs (cool_rad_tot) + fabs (heat_macro_coll - cool_macro_coll);
+    }
+    else
+    {
+      hc_denom = fabs (xplasma->est.heat_tot + xplasma->derived.heat_shock + xplasma->est.cool_tot);
+    }
+
+    if (hc_denom > 0.0)
+    {
+      xplasma->derived.converge_hc = fabs (net_heating) / hc_denom;
+    }
+    else
+    {
+      xplasma->derived.converge_hc = 0.0;
+    }
+
     if (xplasma->derived.converge_hc > epsilon)
       xplasma->derived.hccheck = hccheck = CONVERGENCE_CHECK_FAIL;
   }
@@ -365,7 +390,7 @@ convergence (PlasmaPtr xplasma)
    */
   if (xplasma->derived.dt_e_old * xplasma->derived.dt_e < 0
       && (fabs (xplasma->derived.dt_e) < fabs (xplasma->derived.dt_e_old) || geo.ioniz_mode == IONMODE_LTE_ITERATE
-          || use_coupled_te == TRUE))
+          || xplasma->derived.coupled_te == TRUE))
   {
     xplasma->derived.converging = CELL_CONVERGING;
 
@@ -521,7 +546,8 @@ static double lte_heat_ch_ex_orig;
  * temperature. With the populations held fixed these collisional terms cancel the matching
  * cooling at the old temperature and t_e barely moves (see #1152). The -coupled_te switch
  * (modes.coupled_te) forces use of  calc_te_coupled in every cell. 
- * convergence() uses the same test to damp the gain on any oscillation in these cells.
+ * one_shot records whether it used the coupled solve in xplasma->derived.coupled_te, and
+ * convergence() damps the gain on any oscillation in those cells.
  *
  * Some of the complication in this routine reflects the fact that we have
  * two sets of definitions, one for IONMODES and one for NEBULARMODES. 
@@ -535,7 +561,6 @@ one_shot (PlasmaPtr xplasma, int mode)
   double te_old, te_new;
   double gain;
   int ions_done = FALSE;
-  int use_coupled_te = FALSE;
   double heat_coll_tot;
 
   heat_coll_tot = xplasma->est.heat_lines_macro + xplasma->est.heat_qrecomb_macro;
@@ -544,7 +569,7 @@ one_shot (PlasmaPtr xplasma, int mode)
      above); modes.coupled_te forces it in all cells */
   if ((geo.rt_mode == RT_MODE_MACRO && xplasma->est.heat_tot > 0.0 &&
        heat_coll_tot > COUPLED_TE_MIN_FRAC * xplasma->est.heat_tot) || modes.coupled_te)
-    use_coupled_te = TRUE;
+    xplasma->derived.coupled_te = TRUE;
 
   gain = xplasma->derived.gain;
 
@@ -552,13 +577,14 @@ one_shot (PlasmaPtr xplasma, int mode)
 
   if (modes.zeus_connect == TRUE || modes.fixed_temp == TRUE)
   {
-    // Special handling for rad_hydro wher we don not want temperature uptdated.
+    // Special handling for rad_hydro where we do not want temperature uptdated.
     te_new = te_old;
     xxxplasma = xplasma;
     zero_emit (te_old);
+    xplasma->derived.coupled_te = FALSE; /* book-keeping so flag reflects calculation, not used */
   }
 
-  else if (use_coupled_te == TRUE)
+  else if (xplasma->derived.coupled_te == TRUE)
   {
     /* Find the temperature where heating and cooling match with the ionization and macro-atom
        level populations re-solved at each trial temperature. calc_te_coupled leaves the cell
